@@ -54,11 +54,17 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
 
       const session = await db.select().from(sessions).where(eq(sessions.token, token)).get();
 
-      if (session && new Date(session.expiresAt) > new Date()) {
-        user = await db.select().from(users).where(eq(users.id, decoded.userId)).get();
-        const expiresIn = new Date(session.expiresAt).getTime() - new Date().getTime();
-        if (expiresIn < 60000) {
-          console.warn("Session about to expire");
+      if (session) {
+        const now = new Date();
+        const expiresAt = new Date(session.expiresAt);
+
+        // PERF-403: Check if session is expired and clean up immediately
+        if (expiresAt <= now) {
+          // Session is expired, delete it from database
+          await db.delete(sessions).where(eq(sessions.token, token));
+        } else {
+          // Session is valid, load user
+          user = await db.select().from(users).where(eq(users.id, decoded.userId)).get();
         }
       }
     } catch (error) {

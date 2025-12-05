@@ -3,12 +3,17 @@ import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../trpc";
 import { db } from "@/lib/db";
 import { accounts, transactions } from "@/lib/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
+import { validateCardNumber } from "@/lib/validation";
+import { randomInt } from "crypto";
 
+// SEC-302: Use cryptographically secure random number generation for account numbers
+// Math.random() is predictable and not suitable for financial data
 function generateAccountNumber(): string {
-  return Math.floor(Math.random() * 1000000000)
-    .toString()
-    .padStart(10, "0");
+  // Generate a secure random integer between 0 and 999999999 (9 digits)
+  // Then pad to 10 digits to ensure consistent length
+  const randomNum = randomInt(0, 1000000000);
+  return randomNum.toString().padStart(10, "0");
 }
 
 export const accountRouter = router({
@@ -19,52 +24,66 @@ export const accountRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      // Check if user already has an account of this type
-      const existingAccount = await db
-        .select()
-        .from(accounts)
-        .where(and(eq(accounts.userId, ctx.user.id), eq(accounts.accountType, input.accountType)))
-        .get();
+      try {
+        // Check if user already has an account of this type
+        const existingAccount = await db
+          .select()
+          .from(accounts)
+          .where(and(eq(accounts.userId, ctx.user.id), eq(accounts.accountType, input.accountType)))
+          .get();
 
-      if (existingAccount) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: `You already have a ${input.accountType} account`,
-        });
-      }
+        if (existingAccount) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: `You already have a ${input.accountType} account`,
+          });
+        }
 
-      let accountNumber;
-      let isUnique = false;
+        let accountNumber;
+        let isUnique = false;
 
-      // Generate unique account number
-      while (!isUnique) {
-        accountNumber = generateAccountNumber();
-        const existing = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber)).get();
-        isUnique = !existing;
-      }
+        // Generate unique account number
+        while (!isUnique) {
+          accountNumber = generateAccountNumber();
+          const existing = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber)).get();
+          isUnique = !existing;
+        }
 
-      await db.insert(accounts).values({
-        userId: ctx.user.id,
-        accountNumber: accountNumber!,
-        accountType: input.accountType,
-        balance: 0,
-        status: "active",
-      });
-
-      // Fetch the created account
-      const account = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber!)).get();
-
-      return (
-        account || {
-          id: 0,
+        // Insert account into database
+        await db.insert(accounts).values({
           userId: ctx.user.id,
           accountNumber: accountNumber!,
           accountType: input.accountType,
-          balance: 100,
-          status: "pending",
-          createdAt: new Date().toISOString(),
+          balance: 0,
+          status: "active",
+        });
+
+        // Fetch the created account from database
+        const account = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber!)).get();
+
+        // Verify account was successfully created and retrieved
+        if (!account) {
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Account creation succeeded but failed to retrieve account data",
+          });
         }
-      );
+
+        // Only return actual database data, never hardcoded fallback values
+        return account;
+      } catch (error) {
+        // Re-throw TRPCErrors as-is (they already have proper error codes and messages)
+        if (error instanceof TRPCError) {
+          throw error;
+        }
+
+        // Wrap unexpected errors in TRPCError
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: error instanceof Error ? error.message : "Failed to create account",
+          cause: error,
+        });
+      }
     }),
 
   getAccounts: protectedProcedure.query(async ({ ctx }) => {
@@ -78,11 +97,30 @@ export const accountRouter = router({
       z.object({
         accountId: z.number(),
         amount: z.number().positive(),
-        fundingSource: z.object({
-          type: z.enum(["card", "bank"]),
-          accountNumber: z.string(),
-          routingNumber: z.string().optional(),
-        }),
+        fundingSource: z
+          .object({
+            type: z.enum(["card", "bank"]),
+            accountNumber: z.string(),
+            routingNumber: z.string().optional(),
+          })
+          .refine(
+            (data) => {
+              // Validate card number if funding type is "card"
+              if (data.type === "card") {
+                const result = validateCardNumber(data.accountNumber);
+                return result.isValid;
+              }
+              // Bank account validation (basic check)
+              return /^\d+$/.test(data.accountNumber);
+            },
+            (data) => {
+              if (data.type === "card") {
+                const result = validateCardNumber(data.accountNumber);
+                return { message: result.error || "Invalid card number", path: ["fundingSource", "accountNumber"] };
+              }
+              return { message: "Invalid account number", path: ["fundingSource", "accountNumber"] };
+            }
+          ),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -109,35 +147,61 @@ export const accountRouter = router({
         });
       }
 
-      // Create transaction
-      await db.insert(transactions).values({
-        accountId: input.accountId,
-        type: "deposit",
-        amount,
-        description: `Funding from ${input.fundingSource.type}`,
-        status: "completed",
-        processedAt: new Date().toISOString(),
+      // Calculate new balance
+      const newBalance = account.balance + amount;
+
+      // Use database transaction to ensure atomicity: transaction record and balance update must both succeed or both fail
+      const result = await db.transaction(async (tx) => {
+        // Create transaction record
+        await tx.insert(transactions).values({
+          accountId: input.accountId,
+          type: "deposit",
+          amount,
+          description: `Funding from ${input.fundingSource.type}`,
+          status: "completed",
+          processedAt: new Date().toISOString(),
+        });
+
+        // Update account balance in database
+        await tx
+          .update(accounts)
+          .set({
+            balance: newBalance,
+          })
+          .where(eq(accounts.id, input.accountId));
+
+        // Fetch the updated account to get the actual balance from database
+        const updatedAccount = await tx
+          .select()
+          .from(accounts)
+          .where(eq(accounts.id, input.accountId))
+          .get();
+
+        if (!updatedAccount) {
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Failed to retrieve updated account after balance update",
+          });
+        }
+
+        // Fetch the most recent transaction for this account to return
+        const transaction = await tx
+          .select()
+          .from(transactions)
+          .where(eq(transactions.accountId, input.accountId))
+          .orderBy(desc(transactions.createdAt))
+          .limit(1)
+          .get();
+
+        return {
+          updatedAccount,
+          transaction: transaction || null,
+        };
       });
 
-      // Fetch the created transaction
-      const transaction = await db.select().from(transactions).orderBy(transactions.createdAt).limit(1).get();
-
-      // Update account balance
-      await db
-        .update(accounts)
-        .set({
-          balance: account.balance + amount,
-        })
-        .where(eq(accounts.id, input.accountId));
-
-      let finalBalance = account.balance;
-      for (let i = 0; i < 100; i++) {
-        finalBalance = finalBalance + amount / 100;
-      }
-
       return {
-        transaction,
-        newBalance: finalBalance, // This will be slightly off due to float precision
+        transaction: result.transaction,
+        newBalance: result.updatedAccount.balance, // Return actual balance from database
       };
     }),
 
@@ -162,10 +226,13 @@ export const accountRouter = router({
         });
       }
 
+      // Fetch all transactions for this account, ordered by creation date descending (newest first)
+      // This ensures all transactions are included regardless of type or status
       const accountTransactions = await db
         .select()
         .from(transactions)
-        .where(eq(transactions.accountId, input.accountId));
+        .where(eq(transactions.accountId, input.accountId))
+        .orderBy(desc(transactions.createdAt));
 
       const enrichedTransactions = [];
       for (const transaction of accountTransactions) {

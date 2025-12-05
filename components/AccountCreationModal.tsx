@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { trpc } from "@/lib/trpc/client";
+import { ErrorMessage } from "@/components/ErrorMessage";
 
 interface AccountCreationModalProps {
   onClose: () => void;
@@ -33,7 +34,7 @@ export function AccountCreationModal({ onClose, onSuccess }: AccountCreationModa
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Account Type</label>
+            <label className="block text-sm font-medium text-gray-900 mb-2">Account Type</label>
             <div className="space-y-2">
               <label className="flex items-center">
                 <input
@@ -43,7 +44,7 @@ export function AccountCreationModal({ onClose, onSuccess }: AccountCreationModa
                   onChange={(e) => setAccountType(e.target.value as "checking")}
                   className="mr-2"
                 />
-                <span>Checking Account</span>
+                <span className="text-gray-900">Checking Account</span>
               </label>
               <label className="flex items-center">
                 <input
@@ -53,18 +54,18 @@ export function AccountCreationModal({ onClose, onSuccess }: AccountCreationModa
                   onChange={(e) => setAccountType(e.target.value as "savings")}
                   className="mr-2"
                 />
-                <span>Savings Account</span>
+                <span className="text-gray-900">Savings Account</span>
               </label>
             </div>
           </div>
 
-          {error && <div className="text-sm text-red-600">{error}</div>}
+          <ErrorMessage message={error} show={!!error} />
 
           <div className="flex justify-end space-x-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-4 py-2 text-sm font-medium text-gray-900 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
             >
               Cancel
             </button>

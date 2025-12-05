@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { trpc } from "@/lib/trpc/client";
+import { validateCardNumber } from "@/lib/validation";
 
 interface FundingModalProps {
   accountId: number;
@@ -62,10 +63,10 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700">Amount</label>
+            <label className="block text-sm font-medium text-gray-900">Amount</label>
             <div className="mt-1 relative rounded-md shadow-sm">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                <span className="text-gray-500 sm:text-sm">$</span>
+                <span className="text-gray-900 sm:text-sm">$</span>
               </div>
               <input
                 {...register("amount", {
@@ -92,34 +93,37 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Funding Source</label>
+            <label className="block text-sm font-medium text-gray-900 mb-2">Funding Source</label>
             <div className="space-y-2">
               <label className="flex items-center">
                 <input {...register("fundingType")} type="radio" value="card" className="mr-2" />
-                <span>Credit/Debit Card</span>
+                <span className="text-gray-900">Credit/Debit Card</span>
               </label>
               <label className="flex items-center">
                 <input {...register("fundingType")} type="radio" value="bank" className="mr-2" />
-                <span>Bank Account</span>
+                <span className="text-gray-900">Bank Account</span>
               </label>
             </div>
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700">
+            <label className="block text-sm font-medium text-gray-900">
               {fundingType === "card" ? "Card Number" : "Account Number"}
             </label>
             <input
               {...register("accountNumber", {
                 required: `${fundingType === "card" ? "Card" : "Account"} number is required`,
-                pattern: {
-                  value: fundingType === "card" ? /^\d{16}$/ : /^\d+$/,
-                  message: fundingType === "card" ? "Card number must be 16 digits" : "Invalid account number",
-                },
                 validate: {
-                  validCard: (value) => {
-                    if (fundingType !== "card") return true;
-                    return value.startsWith("4") || value.startsWith("5") || "Invalid card number";
+                  validCardOrAccount: (value) => {
+                    if (fundingType === "card") {
+                      const result = validateCardNumber(value);
+                      return result.isValid || result.error || "Invalid card number";
+                    }
+                    // Bank account validation (basic check)
+                    if (!/^\d+$/.test(value)) {
+                      return "Account number must contain only digits";
+                    }
+                    return true;
                   },
                 },
               })}
@@ -132,7 +136,7 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
 
           {fundingType === "bank" && (
             <div>
-              <label className="block text-sm font-medium text-gray-700">Routing Number</label>
+              <label className="block text-sm font-medium text-gray-900">Routing Number</label>
               <input
                 {...register("routingNumber", {
                   required: "Routing number is required",
@@ -155,7 +159,7 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+              className="px-4 py-2 text-sm font-medium text-gray-900 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
             >
               Cancel
             </button>
